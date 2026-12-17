@@ -92,8 +92,10 @@ base_dir = '/kucresis/scratch/data/PASIN/2019_Antarctica_TObas';     % raw fligh
 nav_dir = fullfile(base_dir,'GPS_IMU','Terapos_Grav_final');        % BAS navigation *.txt
 % Per-day board folders of symbolic links, made only for UTC days with more
 % than one flight (Stage B): must be writable, readable from the cluster
-% nodes, and stay in place (those days' sheet rows point at it)
-links_dir = '/kucresis/scratch/data/PASIN/2019_Antarctica_TObas_opr_links';
+% nodes, and stay in place (those days' sheet rows point at it). Default:
+% beside the products in dataproducts (gRadar.out_path).
+global gRadar;
+links_dir = fullfile(gRadar.out_path,'rds','2019_Antarctica_TObas','raw_links');
 
 run_preprocess = true;              % preprocess days not in the sheet
 preprocess_cluster_type = 'debug';  % in this session, as Step 1 ran
@@ -135,7 +137,6 @@ else
   filename_out = @ct_filename_out;
 end
 
-global gRadar;
 
 %% Cluster settings
 % =====================================================================
