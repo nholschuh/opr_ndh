@@ -38,12 +38,15 @@ in_base_path = '/kucresis/scratch/data/PASIN/2019_Antarctica_TObas/GPS_IMU/Terap
 % 1Hz/), the same IMU/GNSS split the upstream accum script uses for T06. The
 % IMU file is used; the printed time span below must cover T09's pass along the
 % ApRES line (22:19-22:38 UTC), otherwise use T09_GNSS.txt with 33 header lines
-% and 'bas_gnss-final20200306'. There is no T10 file in Terapos_Grav_final (the
-% upstream accum script has none for T08-T13 either): leave T10 empty to skip it
-% until its navigation file is found.
+% and 'bas_gnss-final20200306'. There is no T10 file in Terapos_Grav_final, but
+% T09.txt runs from 26-Dec-2019 22:12:09 to 27-Dec-2019 04:57:03 UTC, which
+% spans the T10A radar data (00:55-04:21) as well as T09A (22:15-23:45), so T10
+% is made from the same file. The gap check at the end must show no hole over
+% either radar window. An empty file name searches for '<flight>*' and skips
+% the flight if nothing is found.
 flight_list = { ...
   'T09','20191226','T09.txt',34,'bas-final20200306'; ...
-  'T10','20191227','',34,'bas-final20200306'; ...
+  'T10','20191227','T09.txt',34,'bas-final20200306'; ...
   };
 
 %% Setup for gps_create
@@ -77,6 +80,7 @@ for flight_idx = 1:size(flight_list,1)
   file_idx = file_idx + 1;
   in_fns{file_idx} = {in_fn};
   out_fns{file_idx} = sprintf('gps_%s_%s.mat', flight_list{flight_idx,2}, flight);
+  date_str{file_idx} = flight_list{flight_idx,2};
   file_type{file_idx} = 'General_ASCII';
   params{file_idx} = struct('time_reference','gps');
   params{file_idx}.format_str = '%s%s%f%f%f%f%f%f%f%f%f%f%f%f%f';
@@ -111,4 +115,14 @@ for file_idx = 1:length(out_fns)
   fprintf('%s: %s to %s UTC\n', out_fns{file_idx}, ...
     datestr(epoch_to_datenum(gps.gps_time(1)-utc_leap_seconds(gps.gps_time(1)))), ...
     datestr(epoch_to_datenum(gps.gps_time(end)-utc_leap_seconds(gps.gps_time(end)))));
+  % Gaps longer than 1 s (the file is 1 Hz or faster), to check the radar
+  % windows are covered.
+  dt = diff(gps.gps_time);
+  gap_idxs = find(dt > 1.5);
+  fprintf('  %d samples, median interval %.3f s, %d gaps > 1.5 s\n', ...
+    length(gps.gps_time), median(dt), length(gap_idxs));
+  for gap_idx = gap_idxs(:).'
+    fprintf('  gap %.1f s from %s UTC\n', dt(gap_idx), ...
+      datestr(epoch_to_datenum(gps.gps_time(gap_idx)-utc_leap_seconds(gps.gps_time(gap_idx)))));
+  end
 end
