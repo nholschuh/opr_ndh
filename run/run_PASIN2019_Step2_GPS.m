@@ -52,7 +52,8 @@ flight_list = { ...
 %% Setup for gps_create
 % =====================================================================
 global gRadar;
-gps_path = fullfile(gRadar.support_path,'gps','2019_Antarctica_TObas');
+season_name = '2019_Antarctica_TObas';
+gps_path = fullfile(gRadar.support_path,'gps',season_name);
 if ~exist(gps_path,'dir')
   mkdir(gps_path);
 end
