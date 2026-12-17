@@ -34,8 +34,15 @@ in_base_path = '/kucresis/scratch/data/PASIN/2019_Antarctica_TObas/GPS_IMU/Terap
 % gps_source must start with 'bas-' (IMU solution at the gravimeter) or
 % 'bas_gnss-' (GNSS-only, at the forward antenna): lever_arm.m picks the
 % reference point from that prefix.
+% Terapos_Grav_final holds T09.txt and T09_GNSS.txt (plus 1 Hz .ASC copies in
+% 1Hz/), the same IMU/GNSS split the upstream accum script uses for T06. The
+% IMU file is used; the printed time span below must cover T09's pass along the
+% ApRES line (22:19-22:38 UTC), otherwise use T09_GNSS.txt with 33 header lines
+% and 'bas_gnss-final20200306'. There is no T10 file in Terapos_Grav_final (the
+% upstream accum script has none for T08-T13 either): leave T10 empty to skip it
+% until its navigation file is found.
 flight_list = { ...
-  'T09','20191226','',34,'bas-final20200306'; ...
+  'T09','20191226','T09.txt',34,'bas-final20200306'; ...
   'T10','20191227','',34,'bas-final20200306'; ...
   };
 
@@ -56,7 +63,9 @@ for flight_idx = 1:size(flight_list,1)
   if isempty(in_fn)
     in_fn = get_filenames(in_base_path,flight,'','',struct('recursive',true));
     if isempty(in_fn)
-      error('No %s* file under %s: set the filename in flight_list.', flight, in_base_path);
+      warning('No %s* file under %s: skipping %s. Set its filename in flight_list once found.', ...
+        flight, in_base_path, flight);
+      continue;
     end
     fprintf('%s candidates:\n', flight); fprintf('  %s\n', in_fn{:});
     in_fn = in_fn{1};
