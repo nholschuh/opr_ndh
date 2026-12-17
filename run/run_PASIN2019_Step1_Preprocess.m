@@ -3,8 +3,8 @@
 % Step 1 of 4 for OPR processing of BAS PASIN-2 flights T09A and T10A (ITGC,
 % 2019-12-26/27), which fly along the GHOST ApRES flowline on Thwaites.
 %
-%   run_PASIN2019_Step1_Preprocess.m    inspect raw data, then preprocess -> segments;
-%                                       paste the printed rows into
+%   run_PASIN2019_Step1_Preprocess.m    inspect raw data, then preprocess -> segments,
+%                                       and write the segment rows into
 %                                       opr_params_ndh/rds_param_2019_Antarctica_TObas.xlsx
 %   run_PASIN2019_Step2_GPS.m           BAS TerraPOS text -> OPR gps files
 %   run_PASIN2019_Step3_RecordsQlook.m  records, frames, qlook (surface)
@@ -36,6 +36,7 @@ preprocess_list = { ...
 
 run_inspection = 1;   % section below: check the raw files match what the defaults assume
 run_preprocess = 1;
+run_write_params = 1; % write preprocess's segment rows into the parameter spreadsheet
 
 %% Inspection: check the raw files against the 2016 assumptions
 % =====================================================================
@@ -105,9 +106,12 @@ end
 % =====================================================================
 % Writes headers to the OPR tmp folder, splits each flight into segments at
 % time gaps > 10 s, and prints the cmd/records/qlook/sar/array/radar/post rows
-% for each segment. Paste those rows into rds_param_2019_Antarctica_TObas.xlsx
-% in opr_params_ndh (an empty copy of the 2016 sheet; preprocess reads it for
-% the column layout, found through the opr_ndh opr_filename_param override).
+% for each segment, also saved to opr_tmp/param/rds/<season>/YYYYMMDD.txt.
+% The columns come from rds_param_2019_Antarctica_TObas.xlsx in
+% opr_params_ndh (found through the opr_ndh opr_filename_param override); if
+% preprocess cannot find that sheet it warns "Sheet cmd not found" and prints
+% no rows. Headers from an earlier run are reused (reuse_tmp_files), so a
+% rerun to get the rows is quick.
 if run_preprocess
   param = [];
   param.preprocess = [];
@@ -131,4 +135,18 @@ if run_preprocess
   ctrl_chain = preprocess(param,param_override);
   cluster_print_chain(ctrl_chain);
   ctrl_chain = cluster_run(ctrl_chain);
+end
+
+%% Write the segment rows into the parameter spreadsheet
+% =====================================================================
+% param_txt_to_xls (opr_ndh/utility) adds the rows from each day's text file
+% to the sheet, replacing rows of the same segment and keeping every sheet
+% sorted by segment, then reads the sheet back with read_param_xls. Review
+% the rows (cmd.notes, frames) and commit the sheet in opr_params_ndh.
+if run_write_params
+  param = struct('radar_name','rds','season_name','2019_Antarctica_TObas');
+  txt_fns = cellfun(@(d) opr_filename_opr_tmp(param,'','param',[d '.txt']), ...
+    preprocess_list(:,4),'UniformOutput',false);
+  xls_fn = opr_filename_param(param,'rds_param_2019_Antarctica_TObas.xlsx');
+  param_txt_to_xls(txt_fns,xls_fn);
 end
