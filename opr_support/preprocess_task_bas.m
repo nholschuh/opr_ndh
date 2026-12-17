@@ -6,6 +6,7 @@ function success = preprocess_task_bas(param)
 % named e.g. 'C1' instead of 's' and no pulse counter (records are then evenly
 % spaced, param.preprocess.bas_pri_step PRIs apart, default 125), and it fixes
 % the single-record-file check, which upstream writes with an undefined Mx.
+% It also reuses existing temporary headers when reuse_tmp_files is true.
 % Files in the 2016 layout ('s' plus X_pri.mat) are handled as before.
 % success = preprocess_task_bas(param)
 %
@@ -43,6 +44,24 @@ for board_idx = 1:length(param.records.file.boards)
     fn = fns{board_idx}{fn_idx};
     fprintf('%d of %d: %s (%s)\n', fn_idx, ...
       length(fns{board_idx}), fn, datestr(now,'HH:MM:SS'));
+
+    % Added by NDH (opr_ndh): reuse headers written by an earlier run when
+    % param.preprocess.reuse_tmp_files is true (preprocess.m's default), as
+    % preprocess_task_cresis does; upstream BAS always rewrites them. Only
+    % board 1's times are used to make segments, so for the other boards an
+    % existing header is skipped without being read.
+    [~,fn_name] = fileparts(fn);
+    tmp_hdr_fn = opr_filename_opr_tmp(param,'','headers', ...
+      fullfile(board_folder_name, [fn_name '.mat']));
+    if param.preprocess.reuse_tmp_files && exist(tmp_hdr_fn,'file')
+      if board_idx == 1
+        tmp_hdr = load(tmp_hdr_fn,'gps_time');
+        Nx = length(tmp_hdr.gps_time);
+        board_hdrs{board_idx}.gps_time(end+(1:Nx)) = tmp_hdr.gps_time;
+        board_hdrs{board_idx}.file_idxs(end+(1:Nx)) = fn_idx*ones(1,Nx);
+      end
+      continue;
+    end
 
     % Open the PRI file to get the pri pulse number and number of records
     [fn_dir,fn_name,fn_ext] = fileparts(fn);
