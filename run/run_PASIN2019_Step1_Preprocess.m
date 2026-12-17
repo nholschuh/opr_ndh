@@ -132,6 +132,29 @@ if run_preprocess
   global gRadar;
   param_override = merge_structs(gRadar,param_override);
 
+  % Resolve the parameter spreadsheet here and stop before the header pass if
+  % preprocess could not print rows from it: preprocess reads the sheet only
+  % at the end, through read_param_xls_print_headers (opr_ndh override, which
+  % reads .xlsx as read_param_xls does), and prints no rows when that fails.
+  % The path found here is handed to preprocess explicitly.
+  if isfield(gRadar,'param_path_ndh')
+    fprintf('gRadar.param_path_ndh: %s\n', strjoin(cellstr(gRadar.param_path_ndh),', '));
+  else
+    fprintf('gRadar.param_path_ndh is not set; only gRadar.param_path (%s) is searched\n', gRadar.param_path);
+  end
+  param_fn = opr_filename_param(param_override,'rds_param_2019_Antarctica_TObas.xlsx');
+  fprintf('Parameter spreadsheet: %s\n', param_fn);
+  if ~exist(param_fn,'file')
+    error(['%s does not exist. Pull opr_params_ndh into the folder gRadar.param_path_ndh names', ...
+      ' (or set gRadar.param_path_ndh to the clone), then rerun.'], param_fn);
+  end
+  fprintf('  %s\n', which('read_param_xls_print_headers'));
+  if isempty(read_param_xls_print_headers(param_fn,'cmd'))
+    error(['read_param_xls_print_headers reads no cmd columns from %s, so preprocess would print', ...
+      ' no rows. Check that the opr_ndh override above is the one in use.'], param_fn);
+  end
+  param_override.preprocess.param_fn = param_fn;
+
   ctrl_chain = preprocess(param,param_override);
   cluster_print_chain(ctrl_chain);
   ctrl_chain = cluster_run(ctrl_chain);
