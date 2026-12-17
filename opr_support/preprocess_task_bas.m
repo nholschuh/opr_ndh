@@ -1,10 +1,12 @@
 function success = preprocess_task_bas(param)
 %
 % opr_ndh override of the toolbox function of the same name: a copy of opr
-% origin/main (cae962a5, 2026-09-04) with two changes (search "Added by NDH"):
-% it reads 'pri' from the data file itself when there is no X_pri.mat, and it
-% fixes the single-record-file check, which upstream writes with an undefined
-% Mx. Behaviour is otherwise unchanged when the _pri files exist.
+% origin/main (cae962a5, 2026-09-04) with these changes (search "Added by NDH"):
+% it accepts the 2019_Antarctica_TObas layout, one samples x records matrix
+% named e.g. 'C1' instead of 's' and no pulse counter (records are then evenly
+% spaced, param.preprocess.bas_pri_step PRIs apart, default 125), and it fixes
+% the single-record-file check, which upstream writes with an undefined Mx.
+% Files in the 2016 layout ('s' plus X_pri.mat) are handled as before.
 % success = preprocess_task_bas(param)
 %
 % Support function for preprocess.m
@@ -20,6 +22,17 @@ function success = preprocess_task_bas(param)
 %% Read headers
 % =========================================================================
 
+% Added by NDH (opr_ndh): radar PRIs between consecutive records of one
+% waveform, used only when a file has no pulse counter. Default 125: 25
+% hardware presums x 5 interleaved waveforms, i.e. 125 Hz records at
+% param.radar.prf = 15625 Hz (2019_Antarctica_TObas: 2500 records per 20 s
+% file). Override with param.preprocess.bas_pri_step.
+if isfield(param.preprocess,'bas_pri_step') && ~isempty(param.preprocess.bas_pri_step)
+  pri_step = param.preprocess.bas_pri_step;
+else
+  pri_step = 125;
+end
+
 fns = {};
 for board_idx = 1:length(param.records.file.boards)
   [base_dir,board_folder_name,fns{board_idx},file_idxs] = get_segment_file_list(param,board_idx);
@@ -34,19 +47,28 @@ for board_idx = 1:length(param.records.file.boards)
     % Open the PRI file to get the pri pulse number and number of records
     [fn_dir,fn_name,fn_ext] = fileparts(fn);
     pri_fn = fullfile(fn_dir,[fn_name '_pri' fn_ext]);
-    % Added by NDH (opr_ndh): fall back to a 'pri' variable inside the data
-    % file when there is no separate _pri file (2019_Antarctica_TObas listings
-    % show only data files).
+    % Added by NDH (opr_ndh): 2019_Antarctica_TObas files hold a single
+    % samples x records matrix under a waveform-dependent name (e.g. 'C1')
+    % rather than 's', and there is no pulse counter, neither a _pri file nor
+    % a 'pri' variable. The matrix is found with whos (no load), and when
+    % there is no counter the records are taken as evenly spaced at pri_step
+    % PRIs. Files with 's' and _pri files (2016) take the original path.
+    file_vars = whos('-file',fn);
+    data_var_idx = find(strcmp({file_vars.name},'s'),1);
+    if isempty(data_var_idx)
+      data_var_idx = find(cellfun(@numel,{file_vars.size})==2 ...
+        & cellfun(@(x) prod(x)>1,{file_vars.size}),1);
+    end
     if exist(pri_fn,'file')
       pri = load(pri_fn,'pri');
-    else
+    elseif any(strcmp({file_vars.name},'pri'))
       pri = load(fn,'pri');
+    else
+      pri.pri = (0:file_vars(data_var_idx).size(2)-1)*pri_step;
     end
     % Open the data file to get the number of samples per range line, Nt
     if isempty(num_sam)
-      data = load(fn,'s');
-      num_sam = size(data.s,1);
-      clear data;
+      num_sam = file_vars(data_var_idx).size(1);
     end
 
     % Create fname and update with other fields
