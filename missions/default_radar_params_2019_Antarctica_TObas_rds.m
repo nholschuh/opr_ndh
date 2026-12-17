@@ -1,5 +1,16 @@
-function [param,defaults] = default_radar_params_2019_Antarctica_TObas_rds
-% [param,defaults] = default_radar_params_2019_Antarctica_TObas_rds
+function [param,defaults] = default_radar_params_2019_Antarctica_TObas_rds(adcs,board_names)
+% [param,defaults] = default_radar_params_2019_Antarctica_TObas_rds(adcs,board_names)
+%
+% adcs: optional vector of receivers to map (1-4 port, 5-8 belly, 9-12
+%   starboard); each gets all five waveforms. Default [1:4 9:12] (no belly).
+%   run_PASIN2019_Overnight_StandardMusic passes the receivers recorded on
+%   every flight of a day, so days with a working belly array (T04, T05) map it.
+% board_names: optional 1x3 cell, the board names of the port, belly and
+%   starboard receivers. preprocess puts them in place of %b in
+%   board_folder_name, and the match is case-sensitive, so they must match the
+%   folders on disk. Default {'Port','Belly','Star'}. The overnight script
+%   passes the raw folder names (e.g. {'T11A_port','','T11A_Star'}, with
+%   board_folder_name '%b') for one-flight days.
 %
 % RDS: 2019_Antarctica_TObas (BAS PASIN-2, ITGC 2019/20, Twin Otter VP-FBL)
 %
@@ -15,16 +26,18 @@ function [param,defaults] = default_radar_params_2019_Antarctica_TObas_rds
 %   wf 5: 4 us chirp, starboard, 180 deg           }
 %
 %   adc 1-4  port elements P1..P4 (tip to hull)      H-pol (along-track, OPR convention)
-%   adc 5-8  belly elements B5..B8 (DEAD from T09 on; not mapped here)
+%   adc 5-8  belly elements B5..B8 (DEAD from T09 on; mapped only when asked)
 %   adc 9-12 starboard elements S9..SC (hull to tip) V-pol (along-wing, OPR convention)
 %   (BAS/UK PDC metadata use the opposite H/V naming.)
 %
 % Differences from 2016:
-%   - Belly array omitted from the file map (failed from flight T09 onward).
+%   - Belly array omitted from the file map by default (failed from flight
+%     T09 onward); pass adcs including 5:8 for days it recorded.
 %   - Images: qlook uses port tx / port rx (co-pol, wf 1 + wf 2); sar/array
 %     produce two co-pol images, port-port (wf 2, adc 1:4) and starboard-
 %     starboard (wf 4, adc 9:12), kept separate (array.img_comb empty).
-%   - frames.mode = 0 (autogenerate) and 10 km frames, instead of the GUI.
+%   - frames.mode = 0 (no frames from records_create); frames are made
+%     separately (frames_autogenerate or frames_straight_lines).
 %
 % Nick Holschuh / Claude, 2026-12-17
 
@@ -49,18 +62,24 @@ param.records.file.regexp = {};
 param.records.data_map = {};
 param.records.file.boards = {};
 adc_names = {'RxP1','RxP2','RxP3','RxP4','RxB5','RxB6','RxB7','RxB8','RxS9','RxSA','RxSB','RxSC'};
-for adc = [1:4 9:12]
+if ~exist('adcs','var') || isempty(adcs)
+  adcs = [1:4 9:12];
+end
+adcs = sort(adcs(:)).';
+if adcs(1) ~= 1
+  error('adc 1 (port P1) must be mapped: board 1 (adc 1, wf 1) defines the segments.');
+end
+if ~exist('board_names','var') || isempty(board_names)
+  board_names = {'Port','Belly','Star'};
+end
+for adc = adcs
   adc_name = adc_names{adc};
   wf_names = {'TxP1234_%s_C13L1','TxP1234_%s_C13L4','TxP1234_%s_J13L4','TxS9ABC_%s_C13L4','TxS9ABC_%s_J13L4'};
   for wf = 1:length(wf_names)
     wf_name = wf_names{wf};
     param.records.file.regexp{end+1} = sprintf(['.*' wf_name '.*[0-9].mat'], adc_name);
     param.records.data_map{end+1} = [NaN NaN wf adc];
-    if adc>=1 && adc<=4
-      param.records.file.boards{end+1} = 'Port';
-    elseif adc>=9 && adc<=12
-      param.records.file.boards{end+1} = 'Star';
-    end
+    param.records.file.boards{end+1} = board_names{ceil(adc/4)}; % 1-4 port, 5-8 belly, 9-12 star
   end
 end
 param.records.frames.geotiff_fn = 'antarctica/Landsat-7/Antarctica_LIMA_480m.tif';
