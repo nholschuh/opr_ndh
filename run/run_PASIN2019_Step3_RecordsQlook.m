@@ -75,6 +75,7 @@ param_override.cluster.force_compile = 1;
 
 %% Run
 % =====================================================================
+global gRadar;
 for param_idx = 1:length(params)
   if ~params(param_idx).cmd.records && ~params(param_idx).cmd.qlook
     continue;
@@ -88,7 +89,9 @@ for param_idx = 1:length(params)
     params(param_idx).cmd.records = 0;
     fprintf('%s: records exist, skipping records_create\n', params(param_idx).day_seg);
     if ~exist(frames_fn,'file')
-      frames_autogenerate(params(param_idx),param_override);
+      % Called outside master, so merge gRadar in as master does (frames_autogenerate
+      % reads e.g. opr_file_lock from it)
+      frames_autogenerate(params(param_idx),merge_structs(gRadar,param_override));
     end
   elseif params(param_idx).cmd.records
     fprintf('%s %s\n', params(param_idx).day_seg, params(param_idx).records.gps.fn);
