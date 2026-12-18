@@ -218,12 +218,16 @@ if run_time_cal
   end
 
   % Surface in the wf 1 image: REMA window around a zero at the feedthrough
-  surface_track_window(params,seg_idxs,param_override,qlook_path,layer_path, ...
+  cal_ok = surface_track_window(params,seg_idxs,param_override,qlook_path,layer_path, ...
     ft(:,1),ft(:,1)+tx_guard,surf_window,dem_layer);
   param_override.cluster.force_compile = 0;
+  if ~any(cal_ok)
+    error('The surface tracker failed for every segment; see the cluster_print commands above.');
+  end
 
-  % REMA - radar twtt, from the points the tracker found inside the window
-  err = surface_residual(params,seg_idxs,param_override,surf_layer,dem_layer,ft(:,1),surf_window);
+  % REMA - radar twtt, from the points the tracker found inside the window,
+  % in the segments whose surface was re-tracked
+  err = surface_residual(params,seg_idxs(cal_ok),param_override,surf_layer,dem_layer,ft(cal_ok,1),surf_window);
 
   % Calibrated Tadc_adjust: wf 1 from the surface; wf 2-5 aligned on the
   % feedthrough (wf 3 is wf 2's pair; the starboard wf 4/5 are not in qlook
@@ -259,9 +263,11 @@ if run_qlook
     qlook_params(param_idx).cmd.qlook = 1;
   end
   ctrl_chain = master(qlook_params,param_override);
-  cluster_print_chain(ctrl_chain);
-  [chain_fn,chain_id] = cluster_save_chain(ctrl_chain);
-  ctrl_chain = cluster_run(ctrl_chain);
+  if ~all(run_chains(ctrl_chain,'qlook'))
+    % Segments with missing frames fail the surface tracking in stage 4 and
+    % are dropped there
+    warning('Some qlook tasks failed (see above); their segments will drop out in stage 4.');
+  end
   param_override.cluster.force_compile = 0;
 end
 
@@ -283,9 +289,19 @@ if run_surface_track
     fprintf('%s: feedthrough now %.3f us (wf 1)\n', param.day_seg, ft_new(sel)*1e6);
   end
   % Zero time is now the start of transmit, so the REMA window has no offset
-  surface_track_window(params,seg_idxs,param_override,qlook_path,layer_path, ...
+  surf_ok = surface_track_window(params,seg_idxs,param_override,qlook_path,layer_path, ...
     zeros(size(ft_new)),ft_new+tx_guard,surf_window,dem_layer);
   param_override.cluster.force_compile = 0;
+  if ~any(surf_ok)
+    error('The surface tracker failed for every segment; see the cluster_print commands above.');
+  end
+  if ~all(surf_ok)
+    % Their surface is still qlook's (the feedthrough): no SAR on it
+    warning('Surface not re-tracked, dropped from the SAR, bottom and collate stages: %s', ...
+      strjoin({params(seg_idxs(~surf_ok)).day_seg},' '));
+  end
+  seg_idxs = seg_idxs(surf_ok);
+  ft_new = ft_new(surf_ok);
   residual = surface_residual(params,seg_idxs,param_override,surf_layer,dem_layer,zeros(size(ft_new)),surf_window);
   if abs(residual) > max_cal_residual
     error('Surface residual after calibration is %.1f ns (limit %.0f ns): rerun the time cal (stages 1-3).', ...
@@ -359,10 +375,13 @@ if run_sar_array
     chain = cat(2,chain,array(music_param,param_override));
     ctrl_chain{end+1} = chain;
   end
-  cluster_print_chain(ctrl_chain);
-  [chain_fn,chain_id] = cluster_save_chain(ctrl_chain);
-  ctrl_chain = cluster_run(ctrl_chain);
+  chain_ok = run_chains(ctrl_chain,'SAR/array');
   param_override.cluster.force_compile = 0;
+  if ~all(chain_ok)
+    warning('SAR/array failed, dropped from the bottom and collate stages: %s', ...
+      strjoin({params(seg_idxs(~chain_ok)).day_seg},' '));
+  end
+  seg_idxs = seg_idxs(chain_ok);
 end
 
 %% Stage 6: 2D bottom (Viterbi) from the standard image
@@ -405,9 +424,11 @@ if run_bottom_track
   for param_idx = seg_idxs
     ctrl_chain{end+1} = layer_tracker(params(param_idx),lt_override);
   end
-  cluster_print_chain(ctrl_chain);
-  [chain_fn,chain_id] = cluster_save_chain(ctrl_chain);
-  ctrl_chain = cluster_run(ctrl_chain);
+  chain_ok = run_chains(ctrl_chain,'bottom');
+  if ~all(chain_ok)
+    warning('Bottom tracking failed, dropped from collate: %s', strjoin({params(seg_idxs(~chain_ok)).day_seg},' '));
+  end
+  seg_idxs = seg_idxs(chain_ok);
 end
 
 %% tomo.collate settings
@@ -445,8 +466,9 @@ param_override.tomo_collate = tomo_collate;
 %% Both layers in every frame (tomo.track_surface errors mid-task otherwise)
 % =====================================================================
 if run_collate
-  for param_idx = seg_idxs
-    param = merge_structs(params(param_idx),param_override);
+  layers_ok = true(size(seg_idxs));
+  for sel = 1:length(seg_idxs)
+    param = merge_structs(params(seg_idxs(sel)),param_override);
     frames = frames_load(param);
     for frm = 1:length(frames.frame_idxs)
       chk_param = param;
@@ -454,13 +476,20 @@ if run_collate
       layers = opsLoadLayers(chk_param,tomo_collate.layer_params);
       for lay_idx = 1:length(layers)
         if ~any(isfinite(layers(lay_idx).twtt))
-          error('%s_%03d: layer "%s" has no finite twtt in CSARP_%s.', ...
+          fprintf('%s_%03d: layer "%s" has no finite twtt in CSARP_%s\n', ...
             param.day_seg, frm, tomo_collate.layer_params(lay_idx).name, layer_path);
+          layers_ok(sel) = false;
         end
       end
     end
-    fprintf('%s: surface and bottom present in all %d frames\n', param.day_seg, length(frames.frame_idxs));
+    if layers_ok(sel)
+      fprintf('%s: surface and bottom present in all %d frames\n', param.day_seg, length(frames.frame_idxs));
+    end
   end
+  if ~all(layers_ok)
+    warning('Missing layers, dropped from collate: %s', strjoin({params(seg_idxs(~layers_ok)).day_seg},' '));
+  end
+  seg_idxs = seg_idxs(layers_ok);
 end
 
 %% Pre-fetch the REMA 10 m tiles collate needs (serially)
@@ -492,9 +521,8 @@ if run_collate
   for param_idx = seg_idxs
     ctrl_chain{end+1} = tomo.collate(params(param_idx),param_override);
   end
-  cluster_print_chain(ctrl_chain);
-  [chain_fn,chain_id] = cluster_save_chain(ctrl_chain);
-  ctrl_chain = cluster_run(ctrl_chain);
+  chain_ok = run_chains(ctrl_chain,'collate');
+  fprintf('collate succeeded for %d of %d segments\n', sum(chain_ok), length(chain_ok));
 end
 
 if ~sheet_calibrated
@@ -537,13 +565,15 @@ end
 ft = median(ft_frm,'omitnan');
 end
 
-function surface_track_window(params,seg_idxs,param_override,qlook_path,layer_path,dem_offset,tmin,surf_window,dem_layer)
+function seg_ok = surface_track_window(params,seg_idxs,param_override,qlook_path,layer_path,dem_offset,tmin,surf_window,dem_layer)
 % Two layer_tracker passes on the wf 1 qlook image (img 1) of each segment:
 %   1. 'surface_dem': the REMA (500 m) surface from the aircraft elevation,
 %      plus dem_offset (the time of zero range in this image)
 %   2. 'surface': the power peak within +-surf_window of 'surface_dem', and
 %      not before tmin (end of the wf 1 transmit); a pick at the window edge
 %      is replaced by 'surface_dem'
+% seg_ok: true for the segments where both passes succeeded. A failed task
+% stops its segment's combine stage, so its layers are left as they were.
 lt_override = param_override;
 lt_override.layer_tracker = [];
 lt_override.layer_tracker.echogram_source = qlook_path;
@@ -552,9 +582,11 @@ lt_override.layer_tracker.layer_params = struct('layerdata_source',layer_path);
 lt_override.layer_tracker.block_size_frms = 1;
 lt_override.layer_tracker.track_per_task = inf;
 
+seg_ok = true(1,length(seg_idxs));
 for pass = 1:2
   ctrl_chain = {};
-  for sel = 1:length(seg_idxs)
+  chain_sel = [];
+  for sel = find(seg_ok)
     track = [];
     track.en = true;
     track.max_rng = [0 0];
@@ -584,11 +616,35 @@ for pass = 1:2
     end
     lt_override.layer_tracker.track = {track};
     ctrl_chain{end+1} = layer_tracker(params(seg_idxs(sel)),lt_override); %#ok<AGROW>
+    chain_sel(end+1) = sel; %#ok<AGROW>
   end
-  cluster_print_chain(ctrl_chain);
-  cluster_save_chain(ctrl_chain);
-  cluster_run(ctrl_chain);
+  if isempty(ctrl_chain)
+    break;
+  end
+  chain_ok = run_chains(ctrl_chain,sprintf('surface pass %d',pass));
+  seg_ok(chain_sel(~chain_ok)) = false;
   lt_override.cluster.force_compile = 0;
+end
+end
+
+function chain_ok = run_chains(ctrl_chain,label)
+% Prints, saves and runs the chains (blocks until done). chain_ok(k) is true
+% when every stage of chain k succeeded; for the others, prints the failed
+% batch and tasks with the cluster_print call that shows their errors.
+cluster_print_chain(ctrl_chain);
+cluster_save_chain(ctrl_chain);
+ctrl_chain = cluster_run(ctrl_chain);
+chain_ok = reshape(cluster_chain_stage(ctrl_chain) == inf,1,[]);
+for chain = find(~chain_ok)
+  for stage = 1:numel(ctrl_chain{chain})
+    ctrl = ctrl_chain{chain}{stage};
+    if any(ctrl.error_mask)
+      task_ids = find(ctrl.error_mask(:).');
+      fprintf('%s: chain %d failed in batch %d; errors: cluster_print(%d,%s,1)\n', ...
+        label, chain, ctrl.batch_id, ctrl.batch_id, mat2str(task_ids));
+      break;
+    end
+  end
 end
 end
 
@@ -610,16 +666,21 @@ for sel = 1:length(seg_idxs)
   fprintf('%s: REMA - radar %.1f ns median, %.1f ns IQR, %.0f%% picked, %.0f%% of picks near the window edge\n', ...
     param.day_seg, median(seg_err)*1e9, iqr(seg_err)*1e9, 100*sum(picked)/max(1,sum(ok)), 100*edge);
   all_err = [all_err; seg_err(:)]; %#ok<AGROW>
-  all_dev = [all_dev; radar(picked) - dem(picked)]; %#ok<AGROW>
+  all_dev = [all_dev; reshape(radar(picked) - dem(picked),[],1)]; %#ok<AGROW>
 end
 if numel(all_err) < 1000
   error('Only %d surface picks inside the REMA window: widen surf_window or check the qlook.', numel(all_err));
 end
 err = median(all_err);
 fprintf('All segments: REMA - radar %.1f ns median (%d picks)\n', err*1e9, numel(all_err));
-% Picks spread evenly or piled at the edges mean the surface is outside the
-% window (or not there at all), not a small offset inside it
-if median(abs(all_dev)) > 0.6*surf_window
+% Picks outside the window were not made by the windowed tracker: the
+% surface layer is still an older one (e.g. qlook's feedthrough lock).
+% Picks piled at the window edges mean the surface is outside the window.
+if median(abs(all_dev)) > 1.05*surf_window
+  error(['Surface picks sit %.0f ns from the REMA window centre, outside the +-%.0f ns window: ' ...
+    'the surface layer was not re-tracked (check the layer_tracker errors).'], ...
+    median(abs(all_dev))*1e9, surf_window*1e9);
+elseif median(abs(all_dev)) > 0.6*surf_window
   error('Surface picks sit %.0f ns from the REMA window centre (window +-%.0f ns): widen surf_window.', ...
     median(abs(all_dev))*1e9, surf_window*1e9);
 end
