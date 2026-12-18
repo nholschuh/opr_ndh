@@ -471,6 +471,10 @@ end
 
 %% Stage I: SAR, standard array, MUSIC array (one chain per segment)
 % =====================================================================
+% sar() and array() called directly do not merge gRadar the way master()
+% does in Stage H, so the cluster paths (cluster.data_location etc.) and
+% out_path have to be in param_override already.
+param_override = merge_structs(gRadar,param_override);
 ctrl_chain = {};
 for param_idx = seg_idxs
   param = params(param_idx);
