@@ -92,6 +92,13 @@ max_cal_residual = 30e-9;           % s, stage 4 check (4.5 m in air)
 % Bottom search starts this long after the surface (~250 m of ice)
 bottom_min_after_surf = 3e-6;       % s
 
+% layer_tracker asks for 11e-6*Nx*Nt s per task (layer_tracker.m), which
+% leaves out the MATLAB runtime start-up and the layer/echogram loading. With
+% the cluster-wide cpu_time_mult of 10 its jobs asked SLURM for ~1 min and
+% were killed at the time limit (doubling on each retry was not enough), so
+% the tracker passes get their own, larger multiplier.
+tracker_cpu_time_mult = 100;
+
 %% Toolbox version compatibility (ct_* functions were renamed opr_* in 2025)
 % =====================================================================
 if exist('opr_set_params','file')
@@ -219,7 +226,7 @@ if run_time_cal
 
   % Surface in the wf 1 image: REMA window around a zero at the feedthrough
   cal_ok = surface_track_window(params,seg_idxs,param_override,qlook_path,layer_path, ...
-    ft(:,1),ft(:,1)+tx_guard,surf_window,dem_layer);
+    ft(:,1),ft(:,1)+tx_guard,surf_window,dem_layer,tracker_cpu_time_mult);
   param_override.cluster.force_compile = 0;
   if ~any(cal_ok)
     error('The surface tracker failed for every segment; see the cluster_print commands above.');
@@ -290,7 +297,7 @@ if run_surface_track
   end
   % Zero time is now the start of transmit, so the REMA window has no offset
   surf_ok = surface_track_window(params,seg_idxs,param_override,qlook_path,layer_path, ...
-    zeros(size(ft_new)),ft_new+tx_guard,surf_window,dem_layer);
+    zeros(size(ft_new)),ft_new+tx_guard,surf_window,dem_layer,tracker_cpu_time_mult);
   param_override.cluster.force_compile = 0;
   if ~any(surf_ok)
     error('The surface tracker failed for every segment; see the cluster_print commands above.');
@@ -388,6 +395,7 @@ end
 % =====================================================================
 if run_bottom_track
   lt_override = param_override;
+  lt_override.cluster.cpu_time_mult = tracker_cpu_time_mult;
   lt_override.layer_tracker = [];
   lt_override.layer_tracker.echogram_source = standard_path;
   lt_override.layer_tracker.echogram_img = 0;          % combined wf 1/wf 2 image
@@ -565,7 +573,7 @@ end
 ft = median(ft_frm,'omitnan');
 end
 
-function seg_ok = surface_track_window(params,seg_idxs,param_override,qlook_path,layer_path,dem_offset,tmin,surf_window,dem_layer)
+function seg_ok = surface_track_window(params,seg_idxs,param_override,qlook_path,layer_path,dem_offset,tmin,surf_window,dem_layer,cpu_time_mult)
 % Two layer_tracker passes on the wf 1 qlook image (img 1) of each segment:
 %   1. 'surface_dem': the REMA (500 m) surface from the aircraft elevation,
 %      plus dem_offset (the time of zero range in this image)
@@ -575,6 +583,7 @@ function seg_ok = surface_track_window(params,seg_idxs,param_override,qlook_path
 % seg_ok: true for the segments where both passes succeeded. A failed task
 % stops its segment's combine stage, so its layers are left as they were.
 lt_override = param_override;
+lt_override.cluster.cpu_time_mult = cpu_time_mult;
 lt_override.layer_tracker = [];
 lt_override.layer_tracker.echogram_source = qlook_path;
 lt_override.layer_tracker.echogram_img = 1;
@@ -630,7 +639,10 @@ end
 function chain_ok = run_chains(ctrl_chain,label)
 % Prints, saves and runs the chains (blocks until done). chain_ok(k) is true
 % when every stage of chain k succeeded; for the others, prints the failed
-% batch and tasks with the cluster_print call that shows their errors.
+% batch and the error of each failed task (from out/out_<task>.mat, or the
+% end of error/error_<task>*.txt when the task left no output). cluster_print
+% on a reloaded batch shows nothing, because cluster_get_batch restarts
+% error_mask at zero once the jobs have left the queue.
 cluster_print_chain(ctrl_chain);
 cluster_save_chain(ctrl_chain);
 ctrl_chain = cluster_run(ctrl_chain);
@@ -640,8 +652,33 @@ for chain = find(~chain_ok)
     ctrl = ctrl_chain{chain}{stage};
     if any(ctrl.error_mask)
       task_ids = find(ctrl.error_mask(:).');
-      fprintf('%s: chain %d failed in batch %d; errors: cluster_print(%d,%s,1)\n', ...
-        label, chain, ctrl.batch_id, ctrl.batch_id, mat2str(task_ids));
+      fprintf('%s: chain %d failed in batch %d (%s), tasks %s\n', ...
+        label, chain, ctrl.batch_id, ctrl.batch_dir, mat2str(task_ids));
+      for task_id = task_ids
+        fprintf('  task %d (error_mask %d): ', task_id, ctrl.error_mask(task_id));
+        out_fn = fullfile(ctrl.out_fn_dir,sprintf('out_%d.mat',task_id));
+        errorstruct = [];
+        if exist(out_fn,'file')
+          tmp = load(out_fn);
+          if isfield(tmp,'errorstruct')
+            errorstruct = tmp.errorstruct;
+          end
+        end
+        if ~isempty(errorstruct)
+          fprintf('%s\n', errorstruct.message);
+          for stack_idx = 1:min(4,length(errorstruct.stack))
+            fprintf('    %s: %d\n', errorstruct.stack(stack_idx).name, errorstruct.stack(stack_idx).line);
+          end
+        else
+          err_fns = dir(fullfile(ctrl.error_fn_dir,sprintf('error_%d*.txt',task_id)));
+          if isempty(err_fns)
+            fprintf('no errorstruct or error file (see %s)\n', ctrl.stdout_fn_dir);
+          else
+            txt = fileread(fullfile(err_fns(end).folder,err_fns(end).name));
+            fprintf('%s\n', strtrim(txt(max(1,end-600):end)));
+          end
+        end
+      end
       break;
     end
   end
